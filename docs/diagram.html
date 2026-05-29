@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>나만의 컨트롤 패널 — 개념 다이어그램</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+<style>
+  :root { --bg:#0f1117; --card:#171a23; --line:#2a2f3a; --txt:#e6e8ee; --sub:#9aa3b2; --accent:#6ea8fe; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt);
+         font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Apple SD Gothic Neo",sans-serif;
+         line-height:1.6; padding:40px 24px; }
+  .wrap { max-width:1080px; margin:0 auto; }
+  h1 { font-size:26px; margin:0 0 4px; }
+  .lead { color:var(--sub); margin:0 0 36px; font-size:15px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:14px;
+            padding:24px 26px; margin-bottom:24px; }
+  h2 { font-size:17px; margin:0 0 6px; color:var(--accent); }
+  h2 .num { display:inline-block; width:24px; height:24px; line-height:24px; text-align:center;
+            background:var(--accent); color:#0f1117; border-radius:7px; font-size:13px; margin-right:8px; }
+  .desc { color:var(--sub); font-size:14px; margin:0 0 18px; }
+  .mermaid { background:transparent; text-align:center; }
+  .note { font-size:13px; color:var(--sub); border-left:3px solid var(--accent);
+          padding:6px 14px; margin-top:16px; background:rgba(110,168,254,.06); border-radius:0 8px 8px 0; }
+  .tag { display:inline-block; font-size:11px; padding:2px 8px; border-radius:20px;
+         background:rgba(110,168,254,.15); color:var(--accent); margin-left:8px; vertical-align:middle; }
+  code { background:#0b0d12; padding:2px 6px; border-radius:5px; font-size:12.5px; color:#ffd479; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>나만의 컨트롤 패널 <span class="tag">Custom Control Surface</span></h1>
+  <p class="lead"><b>여러 페이지</b>에서 필요한 요소만 골라 하나의 내 패널에 재배치 → 거기서 조작하면 각 원본 페이지에서 실제로 실행된다.</p>
+
+  <!-- 1. 전체 구조 -->
+  <section>
+    <h2><span class="num">1</span>전체 구조 <span class="tag">멀티 소스</span></h2>
+    <p class="desc">여러 페이지를 다루는 순간 <b>중앙 허브(background)</b>가 필수가 된다. content script는 탭마다 격리돼 서로 못 부르기 때문 — 모든 요청은 허브를 거쳐 각 탭으로 라우팅된다.</p>
+    <div class="mermaid">
+flowchart TB
+  subgraph MINE["🎛️ 내 컨트롤 패널 (사이드 패널 / 탭)"]
+    direction LR
+    B1["수강신청 버튼<br/><small>출처: 학교 포털</small>"]
+    I1["좌석 input<br/><small>출처: 티켓 사이트</small>"]
+    B2["새로고침 버튼<br/><small>출처: 예약 사이트</small>"]
+  end
+
+  HUB["🧠 중앙 허브 (background service worker)<br/>요소 레지스트리 · 탭 라우팅 · 상태 집계"]
+
+  subgraph T1["🌐 탭 A — 학교 포털"]
+    CS1["content script"] --> RB1["진짜 신청 버튼"]
+  end
+  subgraph T2["🌐 탭 B — 티켓 사이트"]
+    CS2["content script"] --> RI1["진짜 좌석 input"]
+  end
+  subgraph T3["🌐 탭 C — 예약 사이트"]
+    CS3["content script"] --> RB3["진짜 새로고침"]
+  end
+
+  B1 & I1 & B2 -->|조작| HUB
+  HUB -->|tabId로 라우팅| CS1 & CS2 & CS3
+  CS1 & CS2 & CS3 -.상태 변화.-> HUB
+  HUB -.집계해서 반영.-> MINE
+
+  classDef mine fill:#1b2740,stroke:#6ea8fe,color:#e6e8ee
+  classDef origin fill:#22301c,stroke:#7bc96f,color:#e6e8ee
+  classDef hub fill:#33291a,stroke:#ffb454,color:#e6e8ee
+  classDef bridge fill:#2a2233,stroke:#c08fff,color:#e6e8ee
+  class B1,I1,B2 mine
+  class RB1,RI1,RB3 origin
+  class CS1,CS2,CS3 bridge
+  class HUB hub
+    </div>
+    <div class="note">단일 페이지 땐 패널↔content script 직결로 충분했지만, 멀티 소스에선 <b>모든 요소가 <code>{tabId, selector}</code> 쌍으로 식별</b>되고 허브가 "이 요청은 어느 탭으로" 를 라우팅한다.</div>
+  </section>
+
+  <!-- 2. 셋업 단계 -->
+  <section>
+    <h2><span class="num">2</span>셋업 단계 — 요소 고르기</h2>
+    <p class="desc">한 번만 하는 작업. "이 버튼/이 input을 내 패널에 넣을래"를 지정하고 안정적인 selector를 저장한다.</p>
+    <div class="mermaid">
+flowchart TD
+  A["원본 페이지 접속"] --> B["피커 모드 ON"]
+  B --> C["요소 클릭<br/>(버튼·input·섹션)"]
+  C --> D{"안정적 selector<br/>뽑을 수 있나?"}
+  D -->|예| E["id / data-속성 기반 selector 저장"]
+  D -->|클래스가 난수| F["다중 fallback 전략<br/>(텍스트·위치·구조 조합)"]
+  E --> G["내 패널에 배치<br/>(드래그로 레이아웃 구성)"]
+  F --> G
+  G --> H["설정 저장 완료"]
+
+  classDef step fill:#171a23,stroke:#2a2f3a,color:#e6e8ee
+  classDef q fill:#2a2233,stroke:#c08fff,color:#e6e8ee
+  class A,B,C,E,F,G,H step
+  class D q
+    </div>
+  </section>
+
+  <!-- 3. 런타임 흐름 -->
+  <section>
+    <h2><span class="num">3</span>런타임 — 허브를 거친 조작 흐름</h2>
+    <p class="desc">패널의 한 버튼을 누르면 허브가 그 요소의 <code>tabId</code>를 보고 올바른 탭으로 명령을 보낸다.</p>
+    <div class="mermaid">
+sequenceDiagram
+  autonumber
+  participant U as 나
+  participant P as 내 패널
+  participant H as 중앙 허브
+  participant C as content script(탭 B)
+  participant O as 원본 DOM(티켓)
+
+  U->>P: "좌석 input"에 2 입력
+  P->>H: 실행 요청(elementId)
+  H->>H: 레지스트리 조회 → {tabId:B, selector}
+  H->>C: 탭 B로 메시지 라우팅
+  C->>O: native setter로 값 세팅
+  C->>O: input/change 이벤트 디스패치
+  O-->>C: 상태 변화(MutationObserver)
+  C-->>H: 결과 보고
+  H-->>P: 해당 카드만 갱신
+    </div>
+    <div class="note">React/Vue 사이트는 <code>el.value = x</code>만으론 인식 못 함 → <b>native setter 우회 + 이벤트 강제 디스패치</b>가 핵심 트릭.</div>
+  </section>
+
+  <!-- 4. 탭 생명주기 -->
+  <section>
+    <h2><span class="num">4</span>전제 — "탭은 무조건 열려 있다" <span class="tag">확정</span></h2>
+    <p class="desc">자동 오픈은 안 한다. 사용자가 원본 탭들을 띄워둔 상태에서, 흩어진 컨트롤만 한 패널에 모아 누른다. 덕분에 로그인·캡차·세션 복원을 전혀 신경 쓸 필요가 없다.</p>
+    <div class="mermaid">
+flowchart TD
+  A["패널에서 요소 조작"] --> B{"대상 탭이<br/>지금 열려 있나?"}
+  B -->|열림 & 바인딩 OK| C["라우팅 → 즉시 실행"]
+  B -->|닫힘 / 못 찾음| D["패널 카드에 '🔌 탭을 여세요'<br/>비활성 표시"]
+  D --> E["사용자가 탭 열면<br/>자동 재연결"]
+  E --> C
+
+  classDef step fill:#171a23,stroke:#2a2f3a,color:#e6e8ee
+  classDef q fill:#2a2233,stroke:#c08fff,color:#e6e8ee
+  classDef warn fill:#33201f,stroke:#ff7b7b,color:#e6e8ee
+  class A,C,E step
+  class B q
+  class D warn
+    </div>
+    <div class="note">핵심 단순화: 허브는 <b>"열린 탭 목록"만 추적</b>하면 된다. 탭이 살아있으면 그 탭의 content script가 이미 붙어 있으니 바로 실행, 없으면 카드를 흐리게 처리하고 열리는 순간 자동 재연결. 봇차단·로그인 우회 같은 위험 영역을 통째로 회피.</div>
+  </section>
+
+  <!-- 5. 함정 -->
+  <section>
+    <h2><span class="num">5</span>그 외 함정</h2>
+    <div class="mermaid">
+flowchart LR
+  T1["🧩 Selector 깨짐<br/>난수 클래스·DOM 변경"] --> S1["다중 fallback<br/>+ 재바인딩 UI"]
+  T2["⏳ 동적 로딩<br/>요소가 늦게 뜸"] --> S2["MutationObserver로<br/>대기 후 바인딩"]
+  T3["🔒 보안/세션<br/>iframe·서버방식 한계"] --> S3["확장 방식으로<br/>원본 탭 세션 유지"]
+
+  classDef prob fill:#33201f,stroke:#ff7b7b,color:#e6e8ee
+  classDef sol fill:#22301c,stroke:#7bc96f,color:#e6e8ee
+  class T1,T2,T3 prob
+  class S1,S2,S3 sol
+    </div>
+  </section>
+
+  <!-- 6. 허브 내부 구성 -->
+  <section>
+    <h2><span class="num">6</span>허브는 뭐로 구성되나 <span class="tag">background service worker</span></h2>
+    <p class="desc">허브 = MV3 확장의 background service worker. UI는 없고 로직만 있는 4개 부품으로 쪼개진다.</p>
+    <div class="mermaid">
+flowchart TB
+  subgraph HUB["🧠 background service worker (= 허브)"]
+    direction TB
+    REG["① 레지스트리<br/><small>등록된 요소 목록<br/>{id, url, selector(+fallback), type, label}</small>"]
+    TRK["② 탭 추적기<br/><small>chrome.tabs.onUpdated / onRemoved<br/>'지금 열린 탭 ↔ 등록 소스' 매핑</small>"]
+    RTR["③ 라우터<br/><small>패널 명령 → tabId 조회<br/>→ chrome.tabs.sendMessage</small>"]
+    AGG["④ 상태 집계기<br/><small>content script 보고 수신<br/>→ 패널로 fan-out</small>"]
+  end
+
+  STORE[("💾 chrome.storage.local<br/>레지스트리 영속 저장")]
+  PANEL["🎛️ 패널 (Port 연결)"]
+  CS["content scripts (각 탭)"]
+
+  REG <--> STORE
+  PANEL <-->|long-lived Port| AGG & RTR
+  RTR --> CS
+  CS --> AGG
+  TRK -.열림/닫힘 감지.-> AGG
+
+  classDef hub fill:#33291a,stroke:#ffb454,color:#e6e8ee
+  classDef ext fill:#171a23,stroke:#2a2f3a,color:#e6e8ee
+  class REG,TRK,RTR,AGG hub
+  class STORE,PANEL,CS ext
+    </div>
+    <div class="note">⚠️ <b>MV3 최대 함정</b>: service worker는 <b>~30초 유휴 시 잠들고 메모리 변수를 다 잃는다.</b> 그래서 레지스트리·탭 매핑 같은 상태는 <b>반드시 <code>chrome.storage</code>에 두고</b>, 워커가 깨어날 때마다 다시 읽어야 한다. 전역 변수에만 들고 있으면 다음 클릭 때 사라져 있음.</div>
+  </section>
+</div>
+
+<script>
+  mermaid.initialize({
+    startOnLoad: true,
+    theme: 'dark',
+    themeVariables: {
+      background: '#0f1117',
+      primaryColor: '#171a23',
+      primaryTextColor: '#e6e8ee',
+      lineColor: '#6ea8fe',
+      fontSize: '14px'
+    },
+    flowchart: { curve: 'basis', padding: 14 }
+  });
+</script>
+</body>
+</html>
